@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-go@v6.0.0
         with:
           go-version-file: go.mod
-      - uses: anchore/sbom-action/download-syft@v0.20.6
+      - uses: anchore/sbom-action/download-syft@v0.24.4
         with:
           syft-version: v1.33.0
       - uses: sigstore/cosign-installer@v4.1.4
