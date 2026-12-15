@@ -24,9 +24,8 @@ setup: ## Verify development tools and install Git hooks
 	@weed version
 	@shellcheck --version >/dev/null
 	@mkdir -p .git/hooks
-	@cp scripts/git-hooks/pre-commit .git/hooks/pre-commit
-	@cp scripts/git-hooks/commit-msg .git/hooks/commit-msg
-	@chmod +x .git/hooks/pre-commit .git/hooks/commit-msg
+	@ln -sf ../../scripts/git-hooks/pre-commit .git/hooks/pre-commit
+	@ln -sf ../../scripts/git-hooks/commit-msg .git/hooks/commit-msg
 
 generate: ## Regenerate module metadata
 	go mod tidy
