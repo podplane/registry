@@ -110,13 +110,23 @@ export REGISTRY_E2E_LAYOUT="$OCIMAGE_STORE/127.0.0.1:$REGISTRY_E2E_REGISTRY_PORT
 test -s "$REGISTRY_E2E_LAYOUT/index.json"
 
 "$OVERMIND_BIN" start -D -N -f "$root/Procfile" -d "$root" -s "$socket"
+
+# volume_registered reports whether the SeaweedFS master has a volume server to store objects.
+volume_registered() {
+	local status
+	status=$(curl --silent --fail "http://127.0.0.1:$REGISTRY_E2E_MASTER_PORT/dir/status" 2>/dev/null) || return
+	[[ "$status" == *'"DataNodes":[{'* ]]
+}
+
 for _ in {1..240}; do
-	if curl --silent --output /dev/null "http://127.0.0.1:$REGISTRY_E2E_S3_PORT/" 2>/dev/null && \
+	if volume_registered && \
+		curl --silent --output /dev/null "http://127.0.0.1:$REGISTRY_E2E_S3_PORT/" 2>/dev/null && \
 		curl --silent --fail "http://127.0.0.1:$REGISTRY_E2E_REGISTRY_PORT/healthz" >/dev/null 2>&1; then
 		break
 	fi
 	sleep 0.25
 done
+volume_registered
 curl --silent --output /dev/null "http://127.0.0.1:$REGISTRY_E2E_S3_PORT/"
 curl --silent --fail "http://127.0.0.1:$REGISTRY_E2E_REGISTRY_PORT/healthz" >/dev/null
 
