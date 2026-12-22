@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/awss3"
 )
 
+// bucket is created by scripts/e2e.sh before Registry starts.
 const bucket = "registry-e2e"
 
 // manifest contains the image objects required by the pull test.
@@ -45,16 +45,9 @@ func TestPull(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	endpoint := "http://127.0.0.1:" + requiredEnv(t, "REGISTRY_E2E_S3_PORT")
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion("us-east-1"))
+	objects, err := awss3.New(ctx, awss3.Config{Bucket: bucket, Region: "us-east-1", Endpoint: endpoint, PathStyle: true})
 	if err != nil {
 		t.Fatalf("load AWS configuration: %v", err)
-	}
-	objects := s3.NewFromConfig(cfg, func(options *s3.Options) {
-		options.BaseEndpoint = aws.String(endpoint)
-		options.UsePathStyle = true
-	})
-	if _, err = objects.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(bucket)}); err != nil {
-		t.Fatalf("create bucket: %v", err)
 	}
 	publishLayout(t, ctx, objects, requiredEnv(t, "REGISTRY_E2E_LAYOUT"), "e2e/hello")
 
@@ -96,7 +89,7 @@ func TestPull(t *testing.T) {
 }
 
 // publishLayout uploads immutable layout objects before publishing index.json.
-func publishLayout(t *testing.T, ctx context.Context, objects *s3.Client, layout, prefix string) {
+func publishLayout(t *testing.T, ctx context.Context, objects storage.Bucket, layout, prefix string) {
 	t.Helper()
 	var indexPath string
 	err := filepath.WalkDir(layout, func(path string, entry os.DirEntry, walkErr error) error {
@@ -125,7 +118,7 @@ func publishLayout(t *testing.T, ctx context.Context, objects *s3.Client, layout
 }
 
 // putFile uploads one local file to the test bucket.
-func putFile(ctx context.Context, objects *s3.Client, path, key string) error {
+func putFile(ctx context.Context, objects storage.Bucket, path, key string) error {
 	body, err := os.Open(path)
 	if err != nil {
 		return err
@@ -135,7 +128,7 @@ func putFile(ctx context.Context, objects *s3.Client, path, key string) error {
 	if err != nil {
 		return err
 	}
-	_, err = objects.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(key), Body: body, ContentLength: aws.Int64(info.Size())})
+	_, err = objects.Put(ctx, key, body, info.Size(), storage.PutOptions{})
 	return err
 }
 

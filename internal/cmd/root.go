@@ -18,15 +18,11 @@ import (
 	"syscall"
 	"time"
 
-	cloudstorage "cloud.google.com/go/storage"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
-	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/awss3"
+	"github.com/podplane/adapters/storage/googlecloudstorage"
 	"github.com/podplane/registry/internal/buildvars"
 	"github.com/podplane/registry/pkg/registry"
-	"github.com/podplane/registry/pkg/storage"
-	"github.com/podplane/registry/pkg/storage/gcs"
-	registrys3 "github.com/podplane/registry/pkg/storage/s3"
 )
 
 // Run parses configuration and runs the server until shutdown.
@@ -69,38 +65,32 @@ func Run(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	var store storage.Reader
+	var bucketStore storage.Bucket
 	switch *provider {
 	case "s3":
-		var loadOptions []func(*config.LoadOptions) error
-		if *region != "" {
-			loadOptions = append(loadOptions, config.WithRegion(*region))
-		}
-		if *profile != "" {
-			loadOptions = append(loadOptions, config.WithSharedConfigProfile(*profile))
-		}
-		cfg, err := config.LoadDefaultConfig(ctx, loadOptions...)
+		b, err := awss3.New(ctx, awss3.Config{Bucket: *bucket, Region: *region, Endpoint: *endpoint, PathStyle: *pathStyle, Profile: *profile})
 		if err != nil {
 			return fmt.Errorf("load AWS configuration: %w", err)
 		}
-		client := awss3.NewFromConfig(cfg, func(options *awss3.Options) {
-			options.UsePathStyle = *pathStyle
-			if *endpoint != "" {
-				options.BaseEndpoint = aws.String(*endpoint)
-			}
-		})
-		store = registrys3.New(client, *bucket)
+		bucketStore = b
 	case "gcs":
-		client, err := cloudstorage.NewClient(ctx)
+		b, err := googlecloudstorage.New(ctx, googlecloudstorage.Config{Bucket: *bucket})
 		if err != nil {
 			return fmt.Errorf("load Google Cloud Storage configuration: %w", err)
 		}
-		defer func() { _ = client.Close() }()
-		store = gcs.New(client, *bucket)
+		defer func() { _ = b.Close() }()
+		bucketStore = b
 	default:
 		return fmt.Errorf("unsupported storage provider %q", *provider)
 	}
-	handler, err := registry.New(store)
+	if err := registry.WaitForBucket(ctx, bucketStore); err != nil {
+		if ctx.Err() != nil {
+			// Stopped while waiting for storage.
+			return nil
+		}
+		return fmt.Errorf("bucket %q: %w", *bucket, err)
+	}
+	handler, err := registry.New(bucketStore)
 	if err != nil {
 		return err
 	}

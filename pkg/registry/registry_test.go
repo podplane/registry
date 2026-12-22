@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,40 +17,51 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/podplane/adapters/storage"
+
 	"github.com/podplane/registry/pkg/registry"
-	"github.com/podplane/registry/pkg/storage"
 )
 
 // fakeStore records read-only storage calls against in-memory objects.
 type fakeStore struct {
-	objects   map[string][]byte
-	sizes     int
-	opens     int
-	lastRange *storage.Range
+	objects map[string][]byte
+	// err, if set, is returned by every call.
+	err      error
+	heads    int
+	gets     int
+	lastOpts storage.GetOptions
 }
 
-// Size returns the size of one in-memory object.
-func (s *fakeStore) Size(_ context.Context, key string) (int64, error) {
-	s.sizes++
+// Head returns the size of one in-memory object.
+func (s *fakeStore) Head(_ context.Context, key string) (storage.ObjectInfo, error) {
+	s.heads++
+	if s.err != nil {
+		return storage.ObjectInfo{}, s.err
+	}
 	data, ok := s.objects[key]
 	if !ok {
-		return 0, storage.ErrNotFound
+		return storage.ObjectInfo{}, storage.ErrNotFound
 	}
-	return int64(len(data)), nil
+	return storage.ObjectInfo{Key: key, Size: int64(len(data))}, nil
 }
 
-// Open returns a full or ranged in-memory object body.
-func (s *fakeStore) Open(_ context.Context, key string, requested *storage.Range) (io.ReadCloser, int64, error) {
-	s.opens++
-	s.lastRange = requested
+// Get returns a full or ranged in-memory object body.
+func (s *fakeStore) Get(_ context.Context, key string, opts storage.GetOptions) (io.ReadCloser, storage.ObjectInfo, error) {
+	s.gets++
+	s.lastOpts = opts
+	if s.err != nil {
+		return nil, storage.ObjectInfo{}, s.err
+	}
 	data, ok := s.objects[key]
 	if !ok {
-		return nil, 0, storage.ErrNotFound
+		return nil, storage.ObjectInfo{}, storage.ErrNotFound
 	}
-	if requested != nil {
-		data = data[requested.Start : requested.End+1]
+	info := storage.ObjectInfo{Key: key, Size: int64(len(data))}
+	data = data[opts.Offset:]
+	if opts.Length > 0 {
+		data = data[:opts.Length]
 	}
-	return io.NopCloser(bytes.NewReader(data)), int64(len(data)), nil
+	return io.NopCloser(bytes.NewReader(data)), info, nil
 }
 
 // digest returns the SHA-256 digest of data.
@@ -71,7 +83,7 @@ func request(t *testing.T, handler http.Handler, method, path, byteRange string)
 }
 
 // newHandler constructs a registry handler for a test store.
-func newHandler(t *testing.T, store storage.Reader) http.Handler {
+func newHandler(t *testing.T, store registry.Store) http.Handler {
 	t.Helper()
 	handler, err := registry.New(store)
 	if err != nil {
@@ -89,8 +101,8 @@ func TestNewAndIdleMakeNoCalls(t *testing.T) {
 	if _, err := registry.New(store); err != nil {
 		t.Fatal(err)
 	}
-	if store.sizes != 0 || store.opens != 0 {
-		t.Fatalf("storage calls = %d size, %d open", store.sizes, store.opens)
+	if store.heads != 0 || store.gets != 0 {
+		t.Fatalf("storage calls = %d head, %d get", store.heads, store.gets)
 	}
 }
 
@@ -113,8 +125,8 @@ func TestRoutesAndManifests(t *testing.T) {
 			t.Fatalf("digest header = %q", response.Header().Get("Docker-Content-Digest"))
 		}
 	}
-	if store.sizes != 0 || store.opens != 4 {
-		t.Fatalf("manifest GET storage calls = %d size, %d open", store.sizes, store.opens)
+	if store.heads != 0 || store.gets != 4 {
+		t.Fatalf("manifest GET storage calls = %d head, %d get", store.heads, store.gets)
 	}
 	response := request(t, handler, http.MethodHead, "/v2/team/app/manifests/"+d, "")
 	if response.Code != http.StatusOK || response.Body.Len() != 0 {
@@ -139,18 +151,24 @@ func TestBlobRanges(t *testing.T) {
 	if full.Code != http.StatusOK || full.Body.String() != string(data) {
 		t.Fatalf("full blob: status=%d body=%q", full.Code, full.Body.String())
 	}
-	if store.sizes != 0 || store.opens != 1 {
-		t.Fatalf("full blob storage calls = %d size, %d open", store.sizes, store.opens)
+	if store.heads != 0 || store.gets != 1 {
+		t.Fatalf("full blob storage calls = %d head, %d get", store.heads, store.gets)
 	}
 	head := request(t, handler, http.MethodHead, "/v2/app/blobs/"+d, "")
 	if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") != "10" {
 		t.Fatalf("HEAD blob: status=%d body=%q headers=%v", head.Code, head.Body.String(), head.Header())
 	}
-	tests := []struct{ value, body, contentRange string }{{"bytes=2-4", "234", "bytes 2-4/10"}, {"bytes=7-", "789", "bytes 7-9/10"}, {"bytes=-3", "789", "bytes 7-9/10"}}
+	tests := []struct {
+		value, body, contentRange string
+		offset, length            int64
+	}{{"bytes=2-4", "234", "bytes 2-4/10", 2, 3}, {"bytes=7-", "789", "bytes 7-9/10", 7, 3}, {"bytes=-3", "789", "bytes 7-9/10", 7, 3}}
 	for _, test := range tests {
 		response := request(t, handler, http.MethodGet, "/v2/app/blobs/"+d, test.value)
 		if response.Code != http.StatusPartialContent || response.Body.String() != test.body || response.Header().Get("Content-Range") != test.contentRange {
 			t.Fatalf("range %s: status=%d body=%q headers=%v", test.value, response.Code, response.Body.String(), response.Header())
+		}
+		if store.lastOpts.Offset != test.offset || store.lastOpts.Length != test.length {
+			t.Fatalf("range %s read offset %d length %d, want %d and %d", test.value, store.lastOpts.Offset, store.lastOpts.Length, test.offset, test.length)
 		}
 	}
 	response := request(t, handler, http.MethodGet, "/v2/app/blobs/"+d, "bytes=99-")
@@ -189,8 +207,8 @@ func TestValidationAndMethodsAvoidStorage(t *testing.T) {
 			t.Fatalf("%s %s response = %d %s", test.method, test.path, response.Code, response.Body.String())
 		}
 	}
-	if store.sizes != 0 || store.opens != 0 {
-		t.Fatalf("storage calls = %d size, %d open", store.sizes, store.opens)
+	if store.heads != 0 || store.gets != 0 {
+		t.Fatalf("storage calls = %d head, %d get", store.heads, store.gets)
 	}
 }
 
@@ -203,7 +221,25 @@ func TestPingUsesNoStorage(t *testing.T) {
 			t.Fatalf("status = %d", response.Code)
 		}
 	}
-	if store.sizes+store.opens != 0 {
+	if store.heads+store.gets != 0 {
 		t.Fatal("ping accessed storage")
+	}
+}
+
+// TestMissingBucketIsServerError verifies that a missing bucket isn't
+// reported as a missing image, even though both match fs.ErrNotExist.
+func TestMissingBucketIsServerError(t *testing.T) {
+	data := []byte("0123456789")
+	d := digest(data)
+	for _, test := range []struct {
+		err  error
+		want int
+	}{{storage.ErrBucketNotFound, http.StatusInternalServerError}, {storage.ErrNotFound, http.StatusNotFound}, {errors.New("unreachable"), http.StatusInternalServerError}} {
+		handler := newHandler(t, &fakeStore{err: test.err})
+		for _, path := range []string{"/v2/app/blobs/" + d, "/v2/app/manifests/latest"} {
+			if response := request(t, handler, http.MethodGet, path, ""); response.Code != test.want {
+				t.Errorf("%v: GET %s = %d, want %d", test.err, path, response.Code, test.want)
+			}
+		}
 	}
 }

@@ -119,15 +119,22 @@ volume_registered() {
 }
 
 for _ in {1..240}; do
-	if volume_registered && \
-		curl --silent --output /dev/null "http://127.0.0.1:$REGISTRY_E2E_S3_PORT/" 2>/dev/null && \
-		curl --silent --fail "http://127.0.0.1:$REGISTRY_E2E_REGISTRY_PORT/healthz" >/dev/null 2>&1; then
+	if volume_registered && curl --silent --output /dev/null "http://127.0.0.1:$REGISTRY_E2E_S3_PORT/" 2>/dev/null; then
 		break
 	fi
 	sleep 0.25
 done
 volume_registered
-curl --silent --output /dev/null "http://127.0.0.1:$REGISTRY_E2E_S3_PORT/"
+# Registry checks its bucket at startup, so the Procfile starts it once this
+# bucket exists.
+curl --silent --show-error --fail --aws-sigv4 "aws:amz:$AWS_REGION:s3" --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" --request PUT --output /dev/null "http://127.0.0.1:$REGISTRY_E2E_S3_PORT/registry-e2e"
+
+for _ in {1..240}; do
+	if curl --silent --fail "http://127.0.0.1:$REGISTRY_E2E_REGISTRY_PORT/healthz" >/dev/null 2>&1; then
+		break
+	fi
+	sleep 0.25
+done
 curl --silent --fail "http://127.0.0.1:$REGISTRY_E2E_REGISTRY_PORT/healthz" >/dev/null
 
 export REGISTRY_E2E=1

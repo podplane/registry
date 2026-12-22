@@ -4,13 +4,13 @@ A read-only container registry that implements the pull subset of the [OCI Distr
 
 It can be imported as a Go package or run as a standalone process using Google Cloud Storage, AWS S3, or an S3-compatible object storage backend such as SeaweedFS.
 
-The registry performs no startup probes, background calls, listing, caching, databases, or writes. Every storage call is caused by a valid GET or HEAD request.
+The registry makes no background calls, polling, caching, databases or writes, so an idle registry makes no storage requests. At startup, the standalone process lists one item from its bucket and listens only once that confirms the bucket exists and is reachable, retrying with backoff until then. A missing bucket stops it instead of serving every image as missing. After startup, every storage call is caused by a valid GET or HEAD request.
 
 A full blob GET performs one object read. A manifest GET performs one index read and one manifest read. HEAD and ranged requests additionally read object metadata when needed for response headers and range validation.
 
 Registry, by design, does not support authentication or TLS. Keep the listener on loopback or behind an authenticated private-network proxy. Do not expose it directly to an untrusted network.
 
-It is designed for use as a local read-only registry process on VMs in [Podplane](https://podplane.dev) and [Podmin](https://podmin.dev) clusters.
+It is designed for use as a local read-only registry process on VMs in [Podplane](https://podplane.dev) clusters.
 
 ## Include it as a Go package
 
@@ -20,11 +20,11 @@ handler, err := registry.New(store)
 
 `pkg/registry` owns `/v2/`.
 
-The registry handler and both provider implementations expose only the `storage.Reader` interface, which can report an object's size and open a full object or one inclusive range.
+`store` is a `registry.Store`: the read-only `Head` and `Get` methods of a [`storage.Bucket`](https://pkg.go.dev/github.com/podplane/adapters/storage) from `github.com/podplane/adapters`, so the handler can't list or write. Any adapters bucket works, such as `awss3`, `googlecloudstorage` or `memory`. A missing bucket is reported as a server error, never as a missing image. Call `registry.WaitForBucket(ctx, bucket)` before serving, as the standalone process does, so a wrong bucket name fails at startup.
 
 Object keys follow the OCI layout: `<repo>/index.json` and `<repo>/blobs/<algorithm>/<hex>`.
 
-`pkg/storage/s3.New(client, bucket)` accepts an already configured AWS SDK v2 client. `pkg/storage/gcs.New(client, bucket)` accepts an already configured Google Cloud Storage client. Callers retain control of credentials, endpoints, retries, and provider-specific behavior.
+Callers control credentials, endpoints and retries through the adapter they construct, or by passing their own SDK client to its `NewFromClient`.
 
 ## Run it as a standalone process
 
@@ -33,7 +33,7 @@ registry --provider s3 --bucket images --region us-east-1 --listen 127.0.0.1:500
 registry --provider gcs --bucket images --listen 127.0.0.1:5000
 ```
 
-Flags have environment equivalents: `REGISTRY_LISTEN`, `REGISTRY_PROVIDER`, `REGISTRY_BUCKET`, `AWS_REGION`, `REGISTRY_S3_ENDPOINT`, `REGISTRY_S3_PATH_STYLE`, and `AWS_PROFILE`. GCS uses Application Default Credentials. `/healthz` is a local liveness endpoint and never accesses storage.
+Flags have environment equivalents: `REGISTRY_LISTEN`, `REGISTRY_PROVIDER`, `REGISTRY_BUCKET`, `AWS_REGION`, `REGISTRY_S3_ENDPOINT`, `REGISTRY_S3_PATH_STYLE`, and `AWS_PROFILE`. With `--endpoint` and no region, S3 requests use `us-east-1`. GCS uses Application Default Credentials, and `STORAGE_EMULATOR_HOST` points it at an emulator such as fake-gcs-server. `/healthz` is a local liveness endpoint and never accesses storage.
 
 ## Development and releases
 

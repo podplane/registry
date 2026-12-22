@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/podplane/registry/pkg/storage"
+	"github.com/podplane/adapters/storage"
 )
 
 const (
@@ -30,8 +30,20 @@ var (
 	tagPattern    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 )
 
+// Store is the read-only part of a storage.Bucket that the registry uses, so
+// the handler can't list, write or delete. Every storage.Bucket satisfies it.
+type Store interface {
+	// Head describes an object without reading it.
+	Head(ctx context.Context, key string) (storage.ObjectInfo, error)
+	// Get opens a whole object or a byte range of it.
+	Get(ctx context.Context, key string, opts storage.GetOptions) (io.ReadCloser, storage.ObjectInfo, error)
+}
+
 // handler serves registry requests from read-only object storage.
-type handler struct{ store storage.Reader }
+type handler struct{ store Store }
+
+// byteRange is one inclusive range of an object's bytes.
+type byteRange struct{ start, end int64 }
 
 // distributionError is the OCI Distribution error response envelope.
 type distributionError struct {
@@ -57,7 +69,7 @@ type descriptor struct {
 }
 
 // New returns a complete /v2/ registry handler without accessing storage.
-func New(store storage.Reader) (http.Handler, error) {
+func New(store Store) (http.Handler, error) {
 	if store == nil {
 		return nil, errors.New("registry: store is required")
 	}
@@ -141,11 +153,12 @@ func (h *handler) serveManifest(w http.ResponseWriter, r *http.Request, repo, re
 // resolveManifest resolves a tag or digest through the repository index.
 func (h *handler) resolveManifest(ctx context.Context, repo, reference string, isDigest bool) (string, string, error) {
 	key := repo + "/index.json"
-	body, size, err := h.store.Open(ctx, key, nil)
+	body, info, err := h.store.Get(ctx, key, storage.GetOptions{})
 	if err != nil {
 		return "", "", err
 	}
 	defer func() { _ = body.Close() }()
+	size := info.Size
 	if size <= 0 || size > maxIndexSize {
 		return "", "", errors.New("invalid index size")
 	}
@@ -179,20 +192,21 @@ func (h *handler) serveBlob(w http.ResponseWriter, r *http.Request, repo, digest
 func (h *handler) serveObject(w http.ResponseWriter, r *http.Request, key, fallbackType, digest string, ranges bool, notFoundCode, notFoundMessage string) {
 	w.Header().Set("Content-Type", fallbackType)
 	w.Header().Set("Docker-Content-Digest", digest)
-	var requested *storage.Range
+	var requested *byteRange
 	status := http.StatusOK
-	var length int64
+	var size, length int64
 	rangeHeader := ""
 	if ranges {
 		w.Header().Set("Accept-Ranges", "bytes")
 		rangeHeader = r.Header.Get("Range")
 	}
 	if r.Method == http.MethodHead || rangeHeader != "" {
-		size, err := h.store.Size(r.Context(), key)
+		info, err := h.store.Head(r.Context(), key)
 		if err != nil {
 			storageError(w, err, notFoundCode, notFoundMessage)
 			return
 		}
+		size = info.Size
 		length = size
 		if rangeHeader != "" {
 			requested, err = parseRange(rangeHeader, size)
@@ -201,8 +215,8 @@ func (h *handler) serveObject(w http.ResponseWriter, r *http.Request, key, fallb
 				writeError(w, http.StatusRequestedRangeNotSatisfiable, "RANGE_INVALID", "requested range is not satisfiable")
 				return
 			}
-			status, length = http.StatusPartialContent, requested.End-requested.Start+1
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", requested.Start, requested.End, size))
+			status, length = http.StatusPartialContent, requested.end-requested.start+1
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", requested.start, requested.end, size))
 		}
 	}
 	if r.Method == http.MethodHead {
@@ -210,18 +224,24 @@ func (h *handler) serveObject(w http.ResponseWriter, r *http.Request, key, fallb
 		w.WriteHeader(status)
 		return
 	}
-	body, opened, err := h.store.Open(r.Context(), key, requested)
+	var opts storage.GetOptions
+	if requested != nil {
+		opts = storage.GetOptions{Offset: requested.start, Length: length}
+	}
+	body, info, err := h.store.Get(r.Context(), key, opts)
 	if err != nil {
 		storageError(w, err, notFoundCode, notFoundMessage)
 		return
 	}
 	defer func() { _ = body.Close() }()
-	if opened < 0 || (requested != nil && opened != length) {
+	// A ranged read's headers came from Head, so the object must not have
+	// changed size since.
+	if info.Size < 0 || (requested != nil && info.Size != size) {
 		writeError(w, http.StatusInternalServerError, "UNKNOWN", "unknown error")
 		return
 	}
 	if requested == nil {
-		length = opened
+		length = info.Size
 	}
 	w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 	w.WriteHeader(status)
@@ -229,7 +249,7 @@ func (h *handler) serveObject(w http.ResponseWriter, r *http.Request, key, fallb
 }
 
 // parseRange parses one HTTP byte range against an object size.
-func parseRange(value string, size int64) (*storage.Range, error) {
+func parseRange(value string, size int64) (*byteRange, error) {
 	if !strings.HasPrefix(value, "bytes=") || strings.Contains(value, ",") || size <= 0 {
 		return nil, errors.New("invalid range")
 	}
@@ -245,7 +265,7 @@ func parseRange(value string, size int64) (*storage.Range, error) {
 		if n > size {
 			n = size
 		}
-		return &storage.Range{Start: size - n, End: size - 1}, nil
+		return &byteRange{start: size - n, end: size - 1}, nil
 	}
 	start, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || start < 0 || start >= size {
@@ -261,10 +281,11 @@ func parseRange(value string, size int64) (*storage.Range, error) {
 			end = size - 1
 		}
 	}
-	return &storage.Range{Start: start, End: end}, nil
+	return &byteRange{start: start, end: end}, nil
 }
 
-// storageError translates storage errors into OCI Distribution errors.
+// storageError translates storage errors into OCI Distribution errors. A
+// missing bucket is a server error, not a missing object.
 func storageError(w http.ResponseWriter, err error, code, message string) {
 	if errors.Is(err, storage.ErrNotFound) {
 		writeError(w, http.StatusNotFound, code, message)
