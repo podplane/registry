@@ -23,7 +23,7 @@
 
 ## Constraints
 
-- Keep registry HTTP behavior and provider storage strictly read-only and request-driven: no write, cache, database, polling, or background storage operation, and no listing while serving. An idle registry must make no storage requests. The standalone process's only exception is a `List` with `Limit: 1` before it listens, retried with backoff until it succeeds or reports a missing bucket, which stops it. This rule exists to keep storage request costs near zero.
+- Keep registry HTTP behavior and provider storage strictly read-only and request-driven: no write, cache, database, polling, or background storage operation, and no listing while serving. An idle registry must make no storage requests. The standalone process's only exception is a `List` limited to one result before it listens, retried with backoff until it succeeds or reports a missing bucket, which stops it. This rule exists to keep storage request costs near zero.
 - `pkg/registry` must remain provider-neutral: it depends only on `registry.Store`, the read-only `Head` and `Get` of an adapters `storage.Bucket`. Configure provider behavior on the adapter, in `internal/cmd`.
 - Preserve the loopback/private-network trust boundary until authentication is explicitly designed.
 - Every non-command Go package requires a `doc.go` package comment. Command packages keep their package comment in `main.go`. Every function and type requires a doc comment, including unexported and test declarations.

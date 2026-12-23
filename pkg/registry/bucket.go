@@ -26,7 +26,7 @@ var waitDelay, maxWaitDelay = time.Second, 30 * time.Second
 func WaitForBucket(ctx context.Context, b storage.Bucket) error {
 	delay := waitDelay
 	for {
-		_, err := b.List(ctx, storage.ListOptions{Limit: 1})
+		_, err := b.List(ctx, "", storage.Limit(1))
 		switch {
 		case err == nil:
 			return nil

@@ -46,10 +46,10 @@ type listErrorBucket struct {
 }
 
 // List fails with b.err while failures remain, then lists the wrapped bucket.
-func (b *listErrorBucket) List(ctx context.Context, opts storage.ListOptions) (storage.ListPage, error) {
+func (b *listErrorBucket) List(ctx context.Context, prefix string, opts ...storage.ListOption) (storage.ListPage, error) {
 	b.calls++
 	if b.calls <= b.failures {
 		return storage.ListPage{}, b.err
 	}
-	return b.Bucket.List(ctx, opts)
+	return b.Bucket.List(ctx, prefix, opts...)
 }

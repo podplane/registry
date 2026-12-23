@@ -128,7 +128,7 @@ func putFile(ctx context.Context, objects storage.Bucket, path, key string) erro
 	if err != nil {
 		return err
 	}
-	_, err = objects.Put(ctx, key, body, info.Size(), storage.PutOptions{})
+	_, err = objects.Put(ctx, key, body, info.Size())
 	return err
 }
 

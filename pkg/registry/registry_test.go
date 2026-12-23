@@ -46,7 +46,8 @@ func (s *fakeStore) Head(_ context.Context, key string) (storage.ObjectInfo, err
 }
 
 // Get returns a full or ranged in-memory object body.
-func (s *fakeStore) Get(_ context.Context, key string, opts storage.GetOptions) (io.ReadCloser, storage.ObjectInfo, error) {
+func (s *fakeStore) Get(_ context.Context, key string, options ...storage.GetOption) (io.ReadCloser, storage.ObjectInfo, error) {
+	opts := storage.NewGetOptions(options...)
 	s.gets++
 	s.lastOpts = opts
 	if s.err != nil {

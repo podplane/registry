@@ -7,9 +7,9 @@ module github.com/podplane/registry
 go 1.27.0
 
 require (
-	github.com/podplane/adapters v0.1.2
-	github.com/podplane/adapters/storage/awss3 v0.1.2
-	github.com/podplane/adapters/storage/googlecloudstorage v0.1.2
+	github.com/podplane/adapters v0.2.0
+	github.com/podplane/adapters/storage/awss3 v0.2.0
+	github.com/podplane/adapters/storage/googlecloudstorage v0.2.0
 )
 
 require (

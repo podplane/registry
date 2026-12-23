@@ -36,7 +36,7 @@ type Store interface {
 	// Head describes an object without reading it.
 	Head(ctx context.Context, key string) (storage.ObjectInfo, error)
 	// Get opens a whole object or a byte range of it.
-	Get(ctx context.Context, key string, opts storage.GetOptions) (io.ReadCloser, storage.ObjectInfo, error)
+	Get(ctx context.Context, key string, opts ...storage.GetOption) (io.ReadCloser, storage.ObjectInfo, error)
 }
 
 // handler serves registry requests from read-only object storage.
@@ -153,7 +153,7 @@ func (h *handler) serveManifest(w http.ResponseWriter, r *http.Request, repo, re
 // resolveManifest resolves a tag or digest through the repository index.
 func (h *handler) resolveManifest(ctx context.Context, repo, reference string, isDigest bool) (string, string, error) {
 	key := repo + "/index.json"
-	body, info, err := h.store.Get(ctx, key, storage.GetOptions{})
+	body, info, err := h.store.Get(ctx, key)
 	if err != nil {
 		return "", "", err
 	}
@@ -224,11 +224,11 @@ func (h *handler) serveObject(w http.ResponseWriter, r *http.Request, key, fallb
 		w.WriteHeader(status)
 		return
 	}
-	var opts storage.GetOptions
+	var opts []storage.GetOption
 	if requested != nil {
-		opts = storage.GetOptions{Offset: requested.start, Length: length}
+		opts = append(opts, storage.Range(requested.start, length))
 	}
-	body, info, err := h.store.Get(r.Context(), key, opts)
+	body, info, err := h.store.Get(r.Context(), key, opts...)
 	if err != nil {
 		storageError(w, err, notFoundCode, notFoundMessage)
 		return
